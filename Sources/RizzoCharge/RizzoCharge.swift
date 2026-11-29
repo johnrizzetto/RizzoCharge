@@ -249,14 +249,16 @@ private func drawLava(in fill: CGRect, color: NSColor, phase: Double) {
         wave.fill()
     }
 
+    let dropletColor = color.blended(withFraction: 0.64, of: .white) ?? glow
     for drop in 0..<3 {
-        let rise = (cycle + Double(drop) / 3).truncatingRemainder(dividingBy: 1)
-        let fraction = 0.19 + Double(drop) * 0.31
-        let x = fill.minX + fill.width * fraction + sin(rise * 2 * .pi) * min(1.8, fill.width * 0.12)
-        let y = fill.minY + 2.5 + rise * 10
-        let width = 2.3 + 1.4 * sin(rise * .pi)
-        let height = 2.4 + rise * 1.6
-        glow.withAlphaComponent(0.76 * sin(rise * .pi)).setFill()
+        let rise = (cycle + 0.12 + Double(drop) / 3).truncatingRemainder(dividingBy: 1)
+        let swell = sin(rise * .pi)
+        let fraction = 0.22 + Double(drop) * 0.28
+        let x = fill.minX + fill.width * fraction + sin(rise * 2 * .pi) * min(2.6, fill.width * 0.14)
+        let y = fill.minY + 1.3 + rise * 10.2
+        let width = 2.6 + 2.5 * swell
+        let height = width * (1.0 + rise * 0.29)
+        dropletColor.withAlphaComponent(0.94 * swell).setFill()
         NSBezierPath(ovalIn: CGRect(x: x - width / 2, y: y - height / 2,
                                    width: width, height: height)).fill()
     }

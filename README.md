@@ -4,7 +4,7 @@
 <p align="center"><a href="https://johnrizzetto.github.io/RizzoCharge/">Project site</a> · <a href="https://github.com/johnrizzetto/RizzoCharge/releases/latest">Download</a> · <a href="#build-locally">Build locally</a></p>
 <p align="center"><img src="docs/assets/dashboard.webp" alt="RizzoCharge dashboard showing charge, power flow and battery details" width="520"></p>
 
-RizzoCharge shows charge level, percentage and a charging bolt inside a colored menu-bar battery. While the battery charges, waves and rising droplets animate the fill. The icon stays still when macOS Reduce Motion is enabled. The popover shows the power going into the battery while it charges. Open the dashboard for cycle count, pack power, and capacity. If a menu-bar manager hides the icon, reveal its hidden items or reopen RizzoCharge from Finder. Press Command-R in the dashboard to refresh.
+RizzoCharge shows charge level, percentage and a charging bolt inside a colored menu-bar battery. While the battery charges, three green droplets rise through the waves inside the battery icon. The icon stays still when macOS Reduce Motion is enabled. The popover shows the power going into the battery while it charges. Open the dashboard for cycle count, pack power, and capacity. If a menu-bar manager hides the icon, reveal its hidden items or reopen RizzoCharge from Finder. Press Command-R in the dashboard to refresh.
 
 ## Install
 
