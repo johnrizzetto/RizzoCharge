@@ -13,6 +13,18 @@ final class BatteryIconTests: XCTestCase {
         }
     }
 
+    func testLavaFramesChangeOnlyWhileCharging() throws {
+        let charging = BatterySample(at: .now, state: .charging, percent: 72)
+        let unplugged = BatterySample(at: .now, state: .battery, percent: 72)
+
+        let first = try XCTUnwrap(statusItemImage(charging, lavaPhase: 0).tiffRepresentation)
+        let second = try XCTUnwrap(statusItemImage(charging, lavaPhase: 0.25).tiffRepresentation)
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(first, statusItemImage(charging, lavaPhase: 1).tiffRepresentation)
+        XCTAssertEqual(statusItemImage(unplugged).tiffRepresentation,
+                       statusItemImage(unplugged, lavaPhase: 0.25).tiffRepresentation)
+    }
+
     func testUnavailableChargeLeavesTheIconEmpty() {
         let interior = CGRect(x: 2, y: 7, width: 15, height: 8)
         XCTAssertTrue(batteryFillRect(in: interior, percent: nil).isEmpty)

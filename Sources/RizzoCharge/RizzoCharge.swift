@@ -29,6 +29,7 @@ import SwiftUI
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
     private var update: AnyCancellable?
+    private var lavaTimer: Timer?
     private var dashboard: NSWindow?
     private let previewAppearance: NSAppearance? = {
         switch ProcessInfo.processInfo.environment["RIZZOCHARGE_PREVIEW_APPEARANCE"] {
@@ -57,6 +58,10 @@ import SwiftUI
         update = monitor.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.updateItem() }
         }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(accessibilityOptionsChanged),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
+        )
         updateItem()
         if CommandLine.arguments.contains("--show-popover") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.togglePopover() }
@@ -82,12 +87,57 @@ import SwiftUI
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
 
+    @objc private func accessibilityOptionsChanged() {
+        updateItem()
+    }
+
+    private var freshSample: BatterySample? {
+        monitor.reading?.fresh(at: .now, suspended: monitor.suspended)
+    }
+
+    private func shouldAnimate(_ sample: BatterySample?) -> Bool {
+        sample?.state == .charging && (sample?.percent ?? 0) > 0
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
     private func updateItem() {
-        let sample = monitor.reading?.fresh(at: .now, suspended: monitor.suspended)
+        let sample = freshSample
+        let animate = shouldAnimate(sample)
+        statusItem?.button?.image = statusItemImage(sample, lavaPhase: animate ? lavaPhase : nil)
+        if animate {
+            startLavaTimer()
+        } else {
+            lavaTimer?.invalidate()
+            lavaTimer = nil
+        }
         let button = statusItem?.button
-        button?.image = statusItemImage(sample)
         button?.setAccessibilityLabel("RizzoCharge, \(sample?.percent.map { "\($0) percent" } ?? "charge unavailable"), \(sample?.state.label ?? "readings unavailable")")
         button?.toolTip = "RizzoCharge"
+    }
+
+    private var lavaPhase: Double {
+        ProcessInfo.processInfo.systemUptime / 6
+    }
+
+    private func startLavaTimer() {
+        guard lavaTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 15, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else {
+                    timer.invalidate()
+                    return
+                }
+                let sample = self.freshSample
+                guard self.shouldAnimate(sample) else {
+                    self.updateItem()
+                    return
+                }
+                self.statusItem?.button?.image = statusItemImage(sample, lavaPhase: self.lavaPhase)
+            }
+        }
+        timer.tolerance = 0.01
+        RunLoop.main.add(timer, forMode: .common)
+        lavaTimer = timer
     }
 
     private func showDashboard() {
@@ -117,7 +167,7 @@ func batteryFillRect(in interior: CGRect, percent: Int?) -> CGRect {
     return fill
 }
 
-private func statusItemImage(_ sample: BatterySample?) -> NSImage {
+func statusItemImage(_ sample: BatterySample?, lavaPhase: Double? = nil) -> NSImage {
     let charging = sample?.state == .charging
     let percent = sample?.percent
     let text = (percent.map { "\($0)%" } ?? "?") as NSString
@@ -147,7 +197,12 @@ private func statusItemImage(_ sample: BatterySample?) -> NSImage {
         NSGraphicsContext.saveGraphicsState()
         track.addClip()
         fillColor.setFill()
-        NSBezierPath.fill(batteryFillRect(in: interior, percent: percent))
+        let fill = batteryFillRect(in: interior, percent: percent)
+        NSBezierPath.fill(fill)
+        if charging, let lavaPhase, !fill.isEmpty {
+            NSBezierPath(rect: fill).addClip()
+            drawLava(in: fill, color: fillColor, phase: lavaPhase)
+        }
         NSGraphicsContext.restoreGraphicsState()
 
         let textSize = text.size(withAttributes: attributes)
@@ -167,5 +222,42 @@ private func statusItemImage(_ sample: BatterySample?) -> NSImage {
         text.draw(at: CGPoint(x: startX + (charging ? 10 : 0), y: body.midY - textSize.height / 2),
                   withAttributes: attributes)
         return true
+    }
+}
+
+private func drawLava(in fill: CGRect, color: NSColor, phase: Double) {
+    let cycle = phase.truncatingRemainder(dividingBy: 1)
+    let angle = cycle * 2 * .pi
+    let glow = color.blended(withFraction: 0.34, of: .white) ?? color
+
+    // Draw two currents moving in opposite directions under the rising droplets.
+    for layer in 0..<2 {
+        let wave = NSBezierPath()
+        wave.move(to: CGPoint(x: fill.minX, y: fill.minY))
+        let segments = max(2, Int(ceil(fill.width)))
+        for segment in 0...segments {
+            let x = fill.width * CGFloat(segment) / CGFloat(segments)
+            let ripple = layer == 0
+                ? sin(x * 0.27 - angle) + 0.28 * sin(x * 0.54 + angle)
+                : sin(x * 0.34 + angle)
+            let height = layer == 0 ? 6.0 : 3.4
+            wave.line(to: CGPoint(x: fill.minX + x, y: fill.minY + height + 2.1 * ripple))
+        }
+        wave.line(to: CGPoint(x: fill.maxX, y: fill.minY))
+        wave.close()
+        glow.withAlphaComponent(layer == 0 ? 0.48 : 0.28).setFill()
+        wave.fill()
+    }
+
+    for drop in 0..<3 {
+        let rise = (cycle + Double(drop) / 3).truncatingRemainder(dividingBy: 1)
+        let fraction = 0.19 + Double(drop) * 0.31
+        let x = fill.minX + fill.width * fraction + sin(rise * 2 * .pi) * min(1.8, fill.width * 0.12)
+        let y = fill.minY + 2.5 + rise * 10
+        let width = 2.3 + 1.4 * sin(rise * .pi)
+        let height = 2.4 + rise * 1.6
+        glow.withAlphaComponent(0.76 * sin(rise * .pi)).setFill()
+        NSBezierPath(ovalIn: CGRect(x: x - width / 2, y: y - height / 2,
+                                   width: width, height: height)).fill()
     }
 }
