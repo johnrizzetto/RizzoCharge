@@ -26,6 +26,9 @@ h1,h2,h3,p,figure{margin-top:0}h1{font-size:clamp(3.2rem,6.5vw,6.15rem);letter-s
 .button{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 17px;border:1px solid var(--line);border-radius:8px;text-decoration:none;font-weight:700}
 .primary{background:var(--accent);color:#0b2414;border-color:var(--accent)}.primary:hover{background:#d0ffda}.secondary:hover{border-color:var(--accent)}
 .meta{margin:14px 0 0;font-size:.82rem;color:var(--muted)}figure{margin:0;width:100%;max-width:491px;justify-self:end}figure img{width:100%;height:auto;border-radius:12px;border:1px solid #596962;box-shadow:0 18px 50px #0008}figcaption{font-size:.8rem;color:var(--muted);margin-top:12px}
+.charging-preview{margin-top:30px;max-width:320px}
+.charging-preview video{display:block;width:100%;height:auto;background:var(--bg);border:1px solid var(--line);border-radius:12px}
+.charging-preview figcaption{margin-top:8px}
 .features{border-block:1px solid var(--line);background:var(--panel)}.feature-grid{display:grid;grid-template-columns:repeat(3,1fr);padding-block:32px;gap:28px}
 .feature-grid article+article{border-left:1px solid var(--line);padding-left:28px}h3{font-size:1.08rem;margin-bottom:6px}.feature-grid p,.details p{margin-bottom:0;color:var(--muted)}
 .details{display:grid;grid-template-columns:.85fr 1.15fr;gap:54px;padding-block:60px}.details h2{font-size:clamp(2rem,4vw,3.15rem);line-height:1;letter-spacing:-.055em;margin-bottom:14px}.details ol{margin:0;padding-left:1.25em;color:var(--muted)}.details li+li{margin-top:10px}.details a{color:var(--accent);text-underline-offset:4px}
@@ -47,10 +50,17 @@ footer{border-top:1px solid var(--line);color:var(--muted);font-size:.88rem}foot
 <h1 id="title">See where your Mac’s power goes.</h1>
 <p class="intro">Check charging status in the menu bar, then open the dashboard for estimated power flow, cycle count and battery capacity.</p>
 <div class="actions">
-<a class="button primary" href="https://github.com/johnrizzetto/RizzoCharge/releases/download/v0.2.1/RizzoCharge-macOS-unsigned.zip">Download for Mac&nbsp; ↓</a>
+<a class="button primary" href="https://github.com/johnrizzetto/RizzoCharge/releases/download/v0.2.2/RizzoCharge-macOS-unsigned.zip">Download for Mac&nbsp; ↓</a>
 <a class="button secondary" href="https://github.com/johnrizzetto/RizzoCharge">View source</a>
 </div>
-<p class="meta">v0.2.1 · Apple silicon · Ad-hoc signed</p>
+<p class="meta">v0.2.2 · Apple silicon · Ad-hoc signed</p>
+<figure class="charging-preview">
+<video controls muted loop playsinline preload="metadata" width="424" height="176"
+       poster="assets/charging-lava.png" aria-label="Preview of the charging menu bar icon">
+<source src="assets/charging-lava.mp4" type="video/mp4">
+</video>
+<figcaption>Preview the lava lamp effect that plays while your Mac charges.</figcaption>
+</figure>
 </div>
 <figure>
 <img src="assets/dashboard.webp" alt="RizzoCharge dashboard at 80 percent. Power flow shows estimated cable input and Mac use while the battery is holding its charge." width="1319" height="1440" fetchpriority="high">
@@ -58,7 +68,7 @@ footer{border-top:1px solid var(--line);color:var(--muted);font-size:.88rem}foot
 </figure>
 </div></section>
 <section class="features" aria-label="Features"><div class="wrap feature-grid">
-<article><h3>Check the menu bar</h3><p>Read battery percentage and charging status without opening System Settings.</p></article>
+<article><h3>See when your Mac is charging</h3><p>Waves and rising droplets animate the battery fill while the percentage and bolt stay steady. The icon respects macOS Reduce Motion.</p></article>
 <article><h3>Follow the power flow</h3><p>See AC input and Mac use estimates when the telemetry agrees on supported hardware.</p></article>
 <article><h3>Inspect battery capacity</h3><p>See cycle count and the full-charge-to-design ratio alongside the adapter rating.</p></article>
 </div></section>
