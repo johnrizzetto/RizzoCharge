@@ -11,11 +11,9 @@ struct SampleView<Content: View>: View {
     @ViewBuilder var content: (BatterySample?, String) -> Content
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let sample = monitor.reading?.fresh(at: .now, suspended: monitor.suspended)
-            let status = sample?.state.label ?? (monitor.reading == nil ? "Reading power status" : "Readings out of date")
-            content(sample, status)
-        }
+        let sample = monitor.reading?.fresh(at: .now, suspended: monitor.suspended)
+        let status = sample?.state.label ?? (monitor.reading == nil ? "Reading power status" : "Readings out of date")
+        content(sample, status)
     }
 }
 
@@ -190,7 +188,7 @@ struct Dashboard: View {
                     }
                     DisclosureGroup("Reading sources and limits", isExpanded: $showSources) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Charge, power state and adapter rating come from macOS. RizzoCharge polls every 5 seconds and refreshes on power changes and wake. The timestamp is when the app read the data. Battery firmware can update more slowly.")
+                            Text("Charge, power state and adapter rating come from macOS. RizzoCharge refreshes on power changes and wake, every 5 seconds while visible, and every 30 seconds in the background. The timestamp is when the app read the data. Battery firmware can update more slowly.")
                             Text("Battery power uses reported pack watts on supported hardware when available. Otherwise, it estimates pack flow from voltage and current. Cable input and Mac use are estimates from undocumented macOS fields on supported hardware. They appear when the readings agree with the input voltage, current and pack power. The estimates have not been checked against a power meter.")
                             Text("Capacity uses registry estimates. For Apple’s maximum capacity and condition, open Battery Health in System Settings.")
                             Text("The temperature sensor and its scale are unverified, so RizzoCharge does not show a temperature or issue heat alerts.")
@@ -325,11 +323,13 @@ private struct EndpointLabelStyle: LabelStyle {
 
 private struct Routes: View {
     let state: PowerState
+    @EnvironmentObject private var activity: SurfaceActivity
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion || state == .unknown)) { clock in
+        let animate = PerformancePolicy.animateRoute(state, visible: activity.visible, reduceMotion: reduceMotion)
+        TimelineView(.animation(minimumInterval: 1.0 / 12, paused: !animate)) { clock in
             Canvas { context, size in
                 let x = size.width * 0.46
                 let cable = CGPoint(x: 0, y: 50)
@@ -355,7 +355,7 @@ private struct Routes: View {
                 draw([hub, lowerHub, mac], active: state != .unknown, arrow: state != .unknown)
 
                 // One uniform dot travels the reported route; speed and stroke are fixed.
-                if !reduceMotion, state != .unknown {
+                if animate {
                     let phase = clock.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.8) / 2.8
                     let toMac = ac ? [cable, hub, lowerHub, mac] : [battery, upperHub, lowerHub, mac]
                     func dot(_ points: [CGPoint], _ t: Double) {

@@ -56,8 +56,8 @@ struct BatterySample: Encodable {
         return 100 * Double(fullCapacity) / Double(designCapacity)
     }
 
-    func fresh(at now: Date, suspended: Bool = false) -> Self? {
-        !suspended && (0...15).contains(now.timeIntervalSince(at)) ? self : nil
+    func fresh(at now: Date, suspended: Bool = false, maxAge: TimeInterval = 15) -> Self? {
+        !suspended && (0...maxAge).contains(now.timeIntervalSince(at)) ? self : nil
     }
 }
 
@@ -244,34 +244,54 @@ private final class PowerCallback {
     init(_ monitor: BatteryMonitor) { self.monitor = monitor }
 }
 
+enum PerformancePolicy {
+    static let lavaFPS = 8
+    static let lavaFrameCount = lavaFPS * 6
+    static let statusMaxAge: TimeInterval = 45
+
+    static func pollInterval(visible: Bool) -> TimeInterval { visible ? 5 : 30 }
+
+    static func animateRoute(_ state: PowerState, visible: Bool, reduceMotion: Bool) -> Bool {
+        state == .charging && visible && !reduceMotion
+    }
+}
+
+@MainActor final class SurfaceActivity: ObservableObject {
+    @Published var visible = false
+}
+
 @MainActor final class BatteryMonitor: ObservableObject {
     @Published private(set) var reading: BatterySample?
     @Published private(set) var suspended = false
     private var timer: Timer?
+    private var eventTimer: Timer?
+    private var presentationVisible = false
     private var observations: [NSObjectProtocol] = []
     private var source: CFRunLoopSource?
     private var callback: PowerCallback?
 
     init() {
         refresh()
-        timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
-        }
-        if let timer { RunLoop.main.add(timer, forMode: .common) }
+        resetPollTimer()
 
         callback = PowerCallback(self)
         if let callback,
            let registration = IOPSNotificationCreateRunLoopSource({ context in
                guard let context else { return }
                let target = Unmanaged<PowerCallback>.fromOpaque(context).takeUnretainedValue()
-               MainActor.assumeIsolated { target.monitor?.refresh() }
+               MainActor.assumeIsolated { target.monitor?.schedulePowerRefresh() }
            }, Unmanaged.passUnretained(callback).toOpaque())?.takeRetainedValue() {
             source = registration
             CFRunLoopAddSource(CFRunLoopGetMain(), registration, .commonModes)
         }
         let center = NSWorkspace.shared.notificationCenter
         observations.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) {
-            [weak self] _ in MainActor.assumeIsolated { self?.suspended = true }
+            [weak self] _ in MainActor.assumeIsolated {
+                self?.suspended = true
+                self?.timer?.invalidate()
+                self?.eventTimer?.invalidate()
+                self?.eventTimer = nil
+            }
         })
         observations.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) {
             [weak self] _ in
@@ -279,12 +299,44 @@ private final class PowerCallback {
                 self?.reading = nil
                 self?.suspended = false
                 self?.refresh()
+                self?.resetPollTimer()
             }
         })
     }
 
+    func setPresentationVisible(_ visible: Bool) {
+        guard presentationVisible != visible else { return }
+        presentationVisible = visible
+        resetPollTimer()
+    }
+
+    private func resetPollTimer() {
+        timer?.invalidate()
+        guard !suspended else { return }
+        let interval = PerformancePolicy.pollInterval(visible: presentationVisible)
+        let next = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+        next.tolerance = presentationVisible ? 0.5 : 3
+        RunLoop.main.add(next, forMode: .common)
+        timer = next
+    }
+
+    private func schedulePowerRefresh() {
+        guard !suspended, eventTimer == nil else { return }
+        let next = Timer(timeInterval: 0.25, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.eventTimer = nil
+                self?.refresh()
+            }
+        }
+        RunLoop.main.add(next, forMode: .common)
+        eventTimer = next
+    }
+
     deinit {
         timer?.invalidate()
+        eventTimer?.invalidate()
         if let source { CFRunLoopSourceInvalidate(source) }
         for observation in observations { NSWorkspace.shared.notificationCenter.removeObserver(observation) }
     }

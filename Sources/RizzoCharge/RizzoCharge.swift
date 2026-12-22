@@ -24,13 +24,19 @@ import SwiftUI
     }
 }
 
-@MainActor private final class RizzoChargeDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+@MainActor private final class RizzoChargeDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     private let monitor = BatteryMonitor()
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
     private var update: AnyCancellable?
     private var lavaTimer: Timer?
     private var dashboard: NSWindow?
+    private let dashboardActivity = SurfaceActivity()
+    private let menuActivity = SurfaceActivity()
+    private let frames = StatusFrameCache()
+    private var displayedIcon: StatusIconKey?
+    private var lastFrame: Int?
+    private var isLocked = false
     private let previewAppearance: NSAppearance? = {
         switch ProcessInfo.processInfo.environment["RIZZOCHARGE_PREVIEW_APPEARANCE"] {
         case "light": return NSAppearance(named: .aqua)
@@ -49,11 +55,6 @@ import SwiftUI
         popover.behavior = .transient
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: MenuContent(
-            monitor: monitor,
-            onDashboard: { [weak self] in self?.showDashboard() },
-            onDismiss: { [weak self] in self?.popover.close() }
-        ))
         if let previewAppearance { popover.appearance = previewAppearance }
         update = monitor.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.updateItem() }
@@ -62,10 +63,19 @@ import SwiftUI
             self, selector: #selector(accessibilityOptionsChanged),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
         )
+        let sessionNotifications = NSWorkspace.shared.notificationCenter
+        sessionNotifications.addObserver(self, selector: #selector(sessionResigned),
+                                         name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        sessionNotifications.addObserver(self, selector: #selector(sessionResumed),
+                                         name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        sessionNotifications.addObserver(self, selector: #selector(sessionResigned),
+                                         name: NSWorkspace.screensDidSleepNotification, object: nil)
+        sessionNotifications.addObserver(self, selector: #selector(sessionResumed),
+                                         name: NSWorkspace.screensDidWakeNotification, object: nil)
         updateItem()
         if CommandLine.arguments.contains("--show-popover") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.togglePopover() }
-        } else {
+        } else if CommandLine.arguments.contains("--show-dashboard") {
             showDashboard()
         }
     }
@@ -79,10 +89,57 @@ import SwiftUI
         popover.contentViewController?.view.window?.makeKey()
     }
 
+    func popoverDidClose(_ notification: Notification) {
+        menuActivity.visible = false
+        popover.contentViewController = nil
+        updatePresentation()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === dashboard else { return }
+        dashboardActivity.visible = dashboard?.occlusionState.contains(.visible) == true
+        updatePresentation()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === dashboard else { return }
+        dashboardActivity.visible = false
+        dashboard = nil
+        updatePresentation()
+    }
+
+    private func updatePresentation() {
+        monitor.setPresentationVisible(!isLocked && (dashboardActivity.visible || menuActivity.visible))
+    }
+
+    @objc private func sessionResigned() {
+        isLocked = true
+        menuActivity.visible = false
+        dashboardActivity.visible = false
+        updatePresentation()
+        updateItem()
+    }
+
+    @objc private func sessionResumed() {
+        isLocked = false
+        menuActivity.visible = popover.isShown
+        dashboardActivity.visible = dashboard?.occlusionState.contains(.visible) == true
+        monitor.refresh()
+        updatePresentation()
+        updateItem()
+    }
+
     @objc private func togglePopover() {
         if popover.isShown { popover.performClose(nil); return }
         guard let button = statusItem?.button else { return }
+        menuActivity.visible = true
+        updatePresentation()
         monitor.refresh()
+        popover.contentViewController = NSHostingController(rootView: MenuContent(
+            monitor: monitor,
+            onDashboard: { [weak self] in self?.showDashboard() },
+            onDismiss: { [weak self] in self?.popover.close() }
+        ).environmentObject(menuActivity))
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
@@ -92,50 +149,58 @@ import SwiftUI
     }
 
     private var freshSample: BatterySample? {
-        monitor.reading?.fresh(at: .now, suspended: monitor.suspended)
+        monitor.reading?.fresh(at: .now, suspended: monitor.suspended, maxAge: PerformancePolicy.statusMaxAge)
     }
 
     private func shouldAnimate(_ sample: BatterySample?) -> Bool {
-        sample?.state == .charging && (sample?.percent ?? 0) > 0
+        !isLocked && sample?.state == .charging && (sample?.percent ?? 0) > 0
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
     private func updateItem() {
         let sample = freshSample
         let animate = shouldAnimate(sample)
-        statusItem?.button?.image = statusItemImage(sample, lavaPhase: animate ? lavaPhase : nil)
+        let key = StatusIconKey(sample)
+        let button = statusItem?.button
+        if displayedIcon != key {
+            displayedIcon = key
+            lastFrame = nil
+            button?.setAccessibilityLabel("RizzoCharge, \(sample?.percent.map { "\($0) percent" } ?? "charge unavailable"), \(sample?.state.label ?? "readings unavailable")")
+            button?.toolTip = "RizzoCharge"
+        }
         if animate {
+            drawAnimationFrame(sample)
             startLavaTimer()
         } else {
             lavaTimer?.invalidate()
             lavaTimer = nil
+            if lastFrame != -1 {
+                button?.image = frames.image(sample, frame: nil)
+                lastFrame = -1
+            }
         }
-        let button = statusItem?.button
-        button?.setAccessibilityLabel("RizzoCharge, \(sample?.percent.map { "\($0) percent" } ?? "charge unavailable"), \(sample?.state.label ?? "readings unavailable")")
-        button?.toolTip = "RizzoCharge"
     }
 
-    private var lavaPhase: Double {
-        ProcessInfo.processInfo.systemUptime / 6
+    private func drawAnimationFrame(_ sample: BatterySample?) {
+        let seconds = ProcessInfo.processInfo.systemUptime
+        let frame = Int(seconds * Double(PerformancePolicy.lavaFPS)) % PerformancePolicy.lavaFrameCount
+        guard lastFrame != frame else { return }
+        statusItem?.button?.image = frames.image(sample, frame: frame)
+        lastFrame = frame
     }
 
     private func startLavaTimer() {
         guard lavaTimer == nil else { return }
-        let timer = Timer(timeInterval: 1.0 / 15, repeats: true) { [weak self] timer in
+        let timer = Timer(timeInterval: 1.0 / Double(PerformancePolicy.lavaFPS), repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
-                guard let self else {
-                    timer.invalidate()
-                    return
-                }
+                guard let self else { timer.invalidate(); return }
                 let sample = self.freshSample
-                guard self.shouldAnimate(sample) else {
-                    self.updateItem()
-                    return
-                }
-                self.statusItem?.button?.image = statusItemImage(sample, lavaPhase: self.lavaPhase)
+                guard self.shouldAnimate(sample) else { self.updateItem(); return }
+                if self.displayedIcon != StatusIconKey(sample) { self.updateItem(); return }
+                self.drawAnimationFrame(sample)
             }
         }
-        timer.tolerance = 0.01
+        timer.tolerance = 0.025
         RunLoop.main.add(timer, forMode: .common)
         lavaTimer = timer
     }
@@ -143,7 +208,7 @@ import SwiftUI
     private func showDashboard() {
         popover.close()
         if dashboard == nil {
-            let controller = NSHostingController(rootView: Dashboard(monitor: monitor))
+            let controller = NSHostingController(rootView: Dashboard(monitor: monitor).environmentObject(dashboardActivity))
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 758),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                   backing: .buffered, defer: false)
@@ -151,6 +216,7 @@ import SwiftUI
             window.setContentSize(NSSize(width: 720, height: 758))
             window.contentMinSize = NSSize(width: 492, height: 420)
             window.title = "RizzoCharge"
+            window.delegate = self
             if let previewAppearance { window.appearance = previewAppearance }
             window.isReleasedWhenClosed = false
             window.center()
@@ -158,6 +224,58 @@ import SwiftUI
         }
         NSApp.activate(ignoringOtherApps: true)
         dashboard?.makeKeyAndOrderFront(nil)
+        dashboardActivity.visible = dashboard?.occlusionState.contains(.visible) == true
+        updatePresentation()
+        monitor.refresh()
+    }
+}
+
+struct StatusIconKey: Equatable {
+    let percent: Int?
+    let state: PowerState?
+    init(_ sample: BatterySample?) {
+        percent = sample?.percent
+        state = sample?.state
+    }
+}
+
+@MainActor final class StatusFrameCache {
+    private var key: StatusIconKey?
+    private var images: [Int: NSImage] = [:]
+
+    func image(_ sample: BatterySample?, frame: Int?) -> NSImage {
+        let requested = StatusIconKey(sample)
+        if key != requested {
+            key = requested
+            images.removeAll(keepingCapacity: true)
+        }
+        let index = sample?.state == .charging
+            ? frame.map { ($0 % PerformancePolicy.lavaFrameCount + PerformancePolicy.lavaFrameCount) % PerformancePolicy.lavaFrameCount } ?? -1
+            : -1
+        if let hit = images[index] { return hit }
+        let vector = statusItemImage(sample, lavaPhase: index < 0 ? nil : Double(index) / Double(PerformancePolicy.lavaFrameCount))
+        let image = NSImage(size: vector.size)
+        // Build representations once per battery state and phase. Reassigning a
+        // cached bitmap does not rerun the wave/path/text drawing closures.
+        for scale in [1, 2] {
+            guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(vector.size.width) * scale,
+                                                pixelsHigh: Int(vector.size.height) * scale, bitsPerSample: 8,
+                                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                                bytesPerRow: 0, bitsPerPixel: 0),
+                  let context = NSGraphicsContext(bitmapImageRep: bitmap) else { continue }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            let rect = CGRect(origin: .zero, size: vector.size)
+            context.cgContext.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            context.cgContext.clear(rect)
+            vector.draw(in: rect, from: .zero, operation: .copy, fraction: 1)
+            NSGraphicsContext.restoreGraphicsState()
+            bitmap.size = vector.size
+            image.addRepresentation(bitmap)
+        }
+        let result = image.representations.isEmpty ? vector : image
+        images[index] = result
+        return result
     }
 }
 
@@ -165,6 +283,15 @@ func batteryFillRect(in interior: CGRect, percent: Int?) -> CGRect {
     var fill = interior
     fill.size.width *= CGFloat(min(100, max(0, percent ?? 0))) / 100
     return fill
+}
+
+func batteryFillColor(charging: Bool, percent: Int?) -> NSColor {
+    switch (charging, percent ?? 0) {
+    case (_, 0...10): return NSColor(srgbRed: 0.69, green: 0.16, blue: 0.21, alpha: 1)
+    case (_, 11...20): return NSColor(srgbRed: 0.82, green: 0.15, blue: 0.20, alpha: 1)
+    case (true, _): return NSColor(srgbRed: 0.04, green: 0.49, blue: 0.29, alpha: 1)
+    default: return NSColor(srgbRed: 0.08, green: 0.39, blue: 0.62, alpha: 1)
+    }
 }
 
 func statusItemImage(_ sample: BatterySample?, lavaPhase: Double? = nil) -> NSImage {
@@ -175,13 +302,7 @@ func statusItemImage(_ sample: BatterySample?, lavaPhase: Double? = nil) -> NSIm
         .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
         .foregroundColor: NSColor.white
     ]
-    let fillColor: NSColor
-    switch (charging, percent ?? 0) {
-    case (_, 0...10): fillColor = NSColor(srgbRed: 0.69, green: 0.16, blue: 0.21, alpha: 1)
-    case (_, 11...20): fillColor = NSColor(srgbRed: 0.56, green: 0.34, blue: 0.06, alpha: 1)
-    case (true, _): fillColor = NSColor(srgbRed: 0.04, green: 0.49, blue: 0.29, alpha: 1)
-    default: fillColor = NSColor(srgbRed: 0.08, green: 0.39, blue: 0.62, alpha: 1)
-    }
+    let fillColor = batteryFillColor(charging: charging, percent: percent)
 
     let body = CGRect(x: 1, y: 3, width: 48, height: 16)
     let interior = body.insetBy(dx: 1.5, dy: 1.5)

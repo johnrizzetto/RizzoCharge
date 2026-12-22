@@ -3,6 +3,21 @@ import XCTest
 @testable import RizzoCharge
 
 final class BatteryIconTests: XCTestCase {
+    func testLowBatteryFillIsRedInsteadOfBrown() throws {
+        for charging in [false, true] {
+            for percent in 0...20 {
+                let color = try XCTUnwrap(batteryFillColor(charging: charging, percent: percent).usingColorSpace(.sRGB))
+                XCTAssertGreaterThan(color.redComponent, 0.6)
+                XCTAssertLessThan(color.greenComponent, 0.25)
+                XCTAssertGreaterThan(color.blueComponent, 0.1)
+            }
+        }
+        let charging = try XCTUnwrap(batteryFillColor(charging: true, percent: 21).usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(charging.greenComponent, charging.redComponent)
+        let battery = try XCTUnwrap(batteryFillColor(charging: false, percent: 21).usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(battery.blueComponent, battery.redComponent)
+    }
+
     func testFillUsesTheReportedPercentageAcrossTheEntireRange() {
         let interior = CGRect(x: 2, y: 7, width: 15, height: 8)
         for percent in 0...100 {
